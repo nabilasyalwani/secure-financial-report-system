@@ -5,7 +5,7 @@ import time
 
 def rc4_encrypt_bytes(plaintext_bytes: bytes, key: str):
     start_time = time.perf_counter()
-    # RC4 key can be variable length; derive fixed-length key via SHA1 (simple)
+    # RC4 key can be variable length; derive fixed-length key via SHA1
     key_bytes = key.encode('utf-8')
     k = SHA1.new(key_bytes).digest()  # 20 bytes
     cipher = ARC4.new(k)
