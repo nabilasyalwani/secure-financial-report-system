@@ -195,8 +195,7 @@ def profile():
                     session[f'profile_key_{a}'] = key_val
                     ciphertext, enc_time = enc_fn(data, key_val)
                     size = len(ciphertext)
-
-                    # stored filename: <timestamp>_<basename>_<ALG>.<ext>
+                    
                     stored_name = f"{timestamp}_{base_name}_{a}{ext}"
                     encrypted_path = os.path.join(ENCRYPTED_FOLDER, stored_name)
                     with open(encrypted_path, 'wb') as ef:
