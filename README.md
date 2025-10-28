@@ -168,9 +168,18 @@ This page allows users to:
   <img width="1852" height="456" alt="image" src="https://github.com/user-attachments/assets/a9c1fc5e-aef1-4f48-98eb-4ba2148b7d3b" />
 
 ### 7. Performance Page
+This page presents the encryption and decryption performance results for the three algorithms AES, DES, and RC4 across various file types.
+The following parameters are compared and visualized in tables:
+- Encryption time
+- Decryption time
+- Ciphertext size
+This feature helps users analyze and compare the efficiency of different encryption and decryption algorithms for multiple data types.
+<img width="1828" height="931" alt="image" src="https://github.com/user-attachments/assets/3ec75ecd-5a49-456f-a234-dbe5c40878f8" />
+<img width="1819" height="917" alt="image" src="https://github.com/user-attachments/assets/da4d257f-c758-4921-a7b5-21ca9373fb06" />
 
 
 
 
 
 #
+
