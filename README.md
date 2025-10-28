@@ -173,6 +173,7 @@ The following parameters are compared and visualized in tables:
 - Encryption time
 - Decryption time
 - Ciphertext size
+
 This feature helps users analyze and compare the efficiency of different encryption and decryption algorithms for multiple data types.
 <img width="1828" height="931" alt="image" src="https://github.com/user-attachments/assets/3ec75ecd-5a49-456f-a234-dbe5c40878f8" />
 <img width="1819" height="917" alt="image" src="https://github.com/user-attachments/assets/da4d257f-c758-4921-a7b5-21ca9373fb06" />
@@ -182,4 +183,5 @@ This feature helps users analyze and compare the efficiency of different encrypt
 
 
 #
+
 
