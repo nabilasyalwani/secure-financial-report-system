@@ -1,4 +1,4 @@
-﻿# Information Security 2025
+# Information Security 2025
 
 **Team Name:** fanspakbas
 
@@ -173,3 +173,4 @@ This page allows users to:
 
 
 
+#
