@@ -11,14 +11,13 @@ def des_encrypt_bytes(plaintext_bytes: bytes, key: str):
         raise ValueError("DES key must be exactly 8 bytes.")
     iv = get_random_bytes(8)
     cipher = DES.new(key_bytes, DES.MODE_CBC, iv)
-    ciphertext = iv + cipher.encrypt(pad(plaintext_bytes, DES.block_size))
-    return ciphertext, time.perf_counter() - start_time
+    ciphertext = cipher.encrypt(pad(plaintext_bytes, DES.block_size))
+    return iv, ciphertext, time.perf_counter() - start_time
 
-def des_decrypt_bytes(ciphertext_bytes: bytes, key: str):
+def des_decrypt_bytes(ciphertext_bytes: bytes, key: str, iv: bytes):
     start_time = time.perf_counter()
     key_bytes = key.encode('utf-8')
-    iv = ciphertext_bytes[:8]
-    ct = ciphertext_bytes[8:]
+    ct = ciphertext_bytes
     cipher = DES.new(key_bytes, DES.MODE_CBC, iv)
     plaintext = unpad(cipher.decrypt(ct), DES.block_size)
     return plaintext, time.perf_counter() - start_time

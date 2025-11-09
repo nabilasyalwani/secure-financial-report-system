@@ -193,21 +193,28 @@ def profile():
 
                     key_val = (request.form.get(f'key_{a}') or '').strip()
                     session[f'profile_key_{a}'] = key_val
-                    ciphertext, enc_time = enc_fn(data, key_val)
-                    size = len(ciphertext)
+                    iv = None
+                    if a == 'DES' or a == 'AES':
+                        iv, ciphertext, enc_time = enc_fn(data, key_val)
+                        size = len(ciphertext) + len(iv)
+                    else:
+                        ciphertext, enc_time = enc_fn(data, key_val)
+                        size = len(ciphertext)
                     
                     stored_name = f"{timestamp}_{base_name}_{a}{ext}"
                     encrypted_path = os.path.join(ENCRYPTED_FOLDER, stored_name)
                     with open(encrypted_path, 'wb') as ef:
+                        if a == 'DES' or a == 'AES':
+                            ef.write(iv)
                         ef.write(ciphertext)
 
                     # DB insert
                     cur.execute(
                         """
-                        INSERT INTO encrypted_files (owner_id, filename, stored_filename, algorithm, ciphertext, ciphertext_size, enc_time, file_type)
-                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                        INSERT INTO encrypted_files (owner_id, filename, stored_filename, algorithm, iv, ciphertext, ciphertext_size, enc_time, file_type)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
                         """,
-                        (session['user_id'], filename, stored_name, a, ciphertext, size, enc_time, file_type),
+                        (session['user_id'], filename, stored_name, a, iv, ciphertext, size, enc_time, file_type),
                     )
                     file_id = cur.lastrowid
                     cur.execute(
@@ -300,21 +307,29 @@ def upload_report():
                     continue
 
                 key_val = (request.form.get(f'key_{a}') or '').strip()
-                ciphertext, enc_time = enc_fn(data, key_val)
-                size = len(ciphertext)
-
+                session[f'profile_key_{a}'] = key_val
+                iv = None
+                if a == 'DES' or a == 'AES':
+                    iv, ciphertext, enc_time = enc_fn(data, key_val)
+                    size = len(ciphertext) + len(iv)
+                else:
+                    ciphertext, enc_time = enc_fn(data, key_val)
+                    size = len(ciphertext)
+                
                 stored_name = f"{timestamp}_{base_name}_{a}{ext}"
                 encrypted_path = os.path.join(ENCRYPTED_FOLDER, stored_name)
                 with open(encrypted_path, 'wb') as ef:
+                    if a == 'DES' or a == 'AES':
+                        ef.write(iv)
                     ef.write(ciphertext)
 
                 # DB insert
                 cur.execute(
                     """
-                    INSERT INTO encrypted_files (owner_id, filename, stored_filename, algorithm, ciphertext, ciphertext_size, enc_time, file_type)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                    INSERT INTO encrypted_files (owner_id, filename, stored_filename, algorithm, iv, ciphertext, ciphertext_size, enc_time, file_type)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     """,
-                    (session['user_id'], filename, stored_name, a, ciphertext, size, enc_time, file_type),
+                    (session['user_id'], filename, stored_name, a, iv, ciphertext, size, enc_time, file_type),
                 )
                 conn.commit()
                 file_id = cur.lastrowid
@@ -462,6 +477,7 @@ def download_file(file_id: int):
     if request.method == 'POST':
         algorithm = f['algorithm']
         ciphertext = f['ciphertext']
+        iv = f['iv']
         key = request.form.get('decrypt_key', '').strip()
         
         if not key:
@@ -470,9 +486,9 @@ def download_file(file_id: int):
 
         try:
             if algorithm == 'AES':
-                plaintext, dec_time = aes_decrypt_bytes(ciphertext, key)
+                plaintext, dec_time = aes_decrypt_bytes(ciphertext, key, iv)
             elif algorithm == 'DES':
-                plaintext, dec_time = des_decrypt_bytes(ciphertext, key)
+                plaintext, dec_time = des_decrypt_bytes(ciphertext, key, iv)
             elif algorithm == 'RC4':
                 plaintext, dec_time = rc4_decrypt_bytes(ciphertext, key)
             else:
@@ -554,6 +570,7 @@ def profile_image_preview():
 
     algorithm = encrypted_file['algorithm']
     ciphertext = encrypted_file['ciphertext']
+    iv = encrypted_file['iv']
 
     key = session.get(f'profile_key_{algorithm}')
     if not key:
@@ -561,9 +578,9 @@ def profile_image_preview():
         
     try:
         if algorithm == 'AES':
-            plaintext, dec_time = aes_decrypt_bytes(ciphertext, key)
+            plaintext, dec_time = aes_decrypt_bytes(ciphertext, key, iv)
         elif algorithm == 'DES':
-            plaintext, dec_time = des_decrypt_bytes(ciphertext, key)
+            plaintext, dec_time = des_decrypt_bytes(ciphertext, key, iv)
         elif algorithm == 'RC4':
             plaintext, dec_time = rc4_decrypt_bytes(ciphertext, key)
         else:
