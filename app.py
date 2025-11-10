@@ -5,16 +5,19 @@ from werkzeug.utils import secure_filename
 from crypto_algorithms.aes_encryptor import aes_encrypt_bytes, aes_decrypt_bytes
 from crypto_algorithms.des_encryptor import des_encrypt_bytes, des_decrypt_bytes
 from crypto_algorithms.rc4_encryptor import rc4_encrypt_bytes, rc4_decrypt_bytes
+from tools.report_db_encrypt import encrypt_columns_to_db
 import os, io, time
 import mysql.connector  
+import pandas as pd
 
 # -------------------------
 # Folder setup
 # -------------------------
 ENCRYPTED_FOLDER = 'encrypted_files'
 DECRYPTED_FOLDER = 'decrypted_files'
+UPLOAD_FOLDER = 'uploads'
 
-for folder in [ENCRYPTED_FOLDER, DECRYPTED_FOLDER]:
+for folder in [ENCRYPTED_FOLDER, DECRYPTED_FOLDER, UPLOAD_FOLDER]:
     os.makedirs(folder, exist_ok=True)
 
 app = Flask(__name__)
@@ -280,6 +283,10 @@ def upload_report():
         filename = secure_filename(report.filename)
         base_name, ext = os.path.splitext(filename)
         ext_no_dot = ext.lower().lstrip('.')
+        stored_name1 = f"{base_name}{ext}"
+        upload_path = os.path.join(UPLOAD_FOLDER, stored_name1)
+        with open(upload_path, 'wb') as f:
+            report.save(f)
 
         if ext_no_dot in ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'tiff']:
             file_type = 'image'
@@ -333,6 +340,9 @@ def upload_report():
                 )
                 conn.commit()
                 file_id = cur.lastrowid
+                    
+                if file_type == 'spreadsheet':
+                    encrypt_columns_to_db(upload_path, file_id, filename, a, key_val)
                 
                 try:
                     cur.execute(
@@ -515,7 +525,7 @@ def download_file(file_id: int):
             timestamp = int(time.time() * 1000)
             decrypted_filename = f"decrypted_{timestamp}_{base_name}{ext}"
             decrypted_path = os.path.join(DECRYPTED_FOLDER, decrypted_filename)
-            
+
             with open(decrypted_path, 'wb') as df:
                 df.write(plaintext)
             
