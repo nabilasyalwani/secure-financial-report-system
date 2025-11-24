@@ -1,0 +1,158 @@
+{% extends 'base.html' %} {% block title %}Files | Keamanan Informasi{% endblock
+    %} {% block content %}
+    
+    <div class="mb-4">
+      <h1 class="h3 fw-bold text-primary">
+        <i class="bi bi-folder-fill me-2"></i>Mau Request File apa?
+      </h1>
+      <p class="text-white">
+        Pilih file yang akan anda request ke organization
+      </p>
+    </div>
+    
+    <div class="modern-card card border-0 shadow-sm p-4">
+      <div
+        class="d-flex justify-content-between align-items-center card-header bg-gradient-blue text-white py-3 px-0 border-0 rounded-3 mb-4"
+      >
+        <h2 class="h5 mb-0 fw-semibold px-3">
+          <i class="bi bi-card-list me-2"></i>Daftar File
+        </h2>
+        <span class="badge bg-transparent px-3 py-2"
+          >{{ files|length }} File{{ 's' if files|length != 1 }}</span
+        >
+      </div>
+    
+      <div class="table-responsive">
+        <table class="table table-hover align-middle">
+          <thead class="table-light">
+            <tr>
+              <th class="fw-semibold">
+                <i class="bi bi-file-earmark me-1"></i> File Name
+              </th>
+              <th class="fw-semibold"><i class="bi bi-tag-fill me-1"></i> Type</th>
+              <th class="fw-semibold">
+                <i class="bi bi-shield-lock-fill me-1"></i> Algorithm
+              </th>
+              <th class="fw-semibold">
+                <i class="bi bi-calendar-event me-1"></i> Date
+              </th>
+              <th class="fw-semibold text-center">
+                <i class="bi bi-key me-1"></i> Request Access
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {% if files %} {% for f in files %}
+            <tr>
+              <td>
+                <div class="d-flex align-items-center">
+                  <div class="file-icon me-2">
+                    {% set ext = (f.filename.rsplit('.', 1)[-1] if '.' in f.filename
+                    else '').lower() %} {% if ext in ['xlsx', 'csv'] %}
+                    <i class="bi bi-file-earmark-spreadsheet-fill text-report"></i>
+                    {% elif ext in ['png','jpg','jpeg','gif','webp', 'tiff'] %}
+                    <i class="bi bi-image-fill text-image"></i>
+                    {% else %}
+                    <i class="bi bi-file-earmark-fill text-secondary"></i>
+                    {% endif %}
+                  </div>
+                  <strong>{{ f.filename }}</strong>
+                </div>
+              </td>
+              <td>
+                {% set ext = (f.filename.rsplit('.', 1)[-1] if '.' in f.filename
+                else '').lower() %} {% if ext in ['xlsx', 'csv'] %}
+                <span class="badge bg-report">Report</span>
+                {% elif ext in ['png','jpg','jpeg','gif','webp', 'tiff'] %}
+                <span class="badge bg-image">Image</span>
+                {% else %}
+                <span class="badge bg-secondary">Other</span>
+                {% endif %}
+              </td>
+              <td><span class="badge bg-gradient-blue">{{ f.algorithm }}</span></td>
+              <td class="text-muted small">{{ f.created_at }}</td>
+              <td class="text-center">
+                {% if f.access_status == 'approved' %}
+                    <span class="badge bg-success">Approve</span>
+                {% elif f.access_status == 'pending' %}
+                    <span class="badge bg-warning text-dark">Pending</span>
+                {% elif f.access_status == 'rejected' %}
+                    <span class="badge bg-danger">Rejected</span>
+                {% else %}
+                    <button 
+                        class="btn btn-sm btn-primary px-3 btn-request-access"
+                        data-file-id="{{ f.id }}"
+                        data-file-name="{{ f.filename }}"
+                        data-bs-toggle="modal"
+                        data-bs-target="#requestAccessModal"
+                    >
+                        Request Access
+                    </button>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %} {% else %}
+            <tr>
+              <td colspan="6" class="text-center py-5 text-muted">
+                <div
+                  class="mb-3 text-primary"
+                  style="font-size: 3rem; opacity: 0.3"
+                >
+                  <i class="bi bi-folder2-open"></i>
+                </div>
+                <p class="mb-2">
+                    Tidak ada file yang tersedia untuk request access
+                </p>
+                </td>
+            </tr>
+            {% endif %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    
+    <!-- Request Access Modal -->
+    <div class="modal fade" id="requestAccessModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow-lg rounded-4">
+            <div class="modal-header bg-gradient-blue text-white rounded-4">
+            <h5 class="modal-title">
+                <i class="bi bi-key-fill me-2"></i> Request Access
+            </h5>
+            <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+    
+            <form method="POST" id="requestAccessForm" action="{{ url_for('request_access') }}">
+            <div class="modal-body">
+                <p class="fw-semibold">Ajukan request akses untuk file berikut:</p>
+    
+                <input type="hidden" name="file_id" id="requestFileId">
+    
+                <div class="alert alert-info">
+                <i class="bi bi-file-earmark me-2"></i>
+                <strong id="requestFileName"></strong>
+                </div>
+    
+                <p>Jika Anda klik <strong>Yes</strong>, permintaan akan dikirim ke pemilik file.</p>
+            </div>
+    
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">No</button>
+                <button type="submit" class="btn btn-primary">Yes, Request Access</button>
+            </div>
+            </form> 
+        </div>
+        </div>
+    </div>
+    
+    <script>
+    document.addEventListener("DOMContentLoaded", () => {
+        document.querySelectorAll(".btn-request-access").forEach(btn => {
+            btn.addEventListener("click", function() {
+                document.getElementById("requestFileId").value = this.dataset.fileId;
+                document.getElementById("requestFileName").textContent = this.dataset.fileName;
+            });
+        });
+    });
+    </script>
+    {% endblock %} 

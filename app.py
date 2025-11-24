@@ -5,10 +5,27 @@ from werkzeug.utils import secure_filename
 from crypto_algorithms.aes_encryptor import aes_encrypt_bytes, aes_decrypt_bytes
 from crypto_algorithms.des_encryptor import des_encrypt_bytes, des_decrypt_bytes
 from crypto_algorithms.rc4_encryptor import rc4_encrypt_bytes, rc4_decrypt_bytes
+from crypto_algorithms.rsa_encryptor import rsa_encrypt, rsa_decrypt
 from tools.report_db_encrypt import encrypt_columns_to_db
 import os, io, time
 import mysql.connector  
 import pandas as pd
+import base64
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
+from datetime import datetime
+
+
+from pymongo import MongoClient
+
+mongo_client = MongoClient("mongodb://localhost:27017/")
+mongo_db = mongo_client["security_keys_db"]
+mongo_keys = mongo_db["private_keys"]
 
 # -------------------------
 # Folder setup
@@ -32,20 +49,91 @@ def register():
     if request.method == 'POST':
         username = request.form['username'].strip()
         password = request.form['password']
-        if not username or not password:
-            flash("Isi username dan password.")
+        role = request.form.get('role')
+        
+        if not username or not password or not role:
+            flash("Isi username, password, dan pilih role.")
             return redirect(url_for('register'))
+        
         pw_hash = generate_password_hash(password)
+        
+        # 1. Generate RSA keypair
+        private_key = rsa.generate_private_key(
+            public_exponent=65537,
+            key_size=2048
+        )
+        public_key = private_key.public_key()
+
+        # Serialize public key
+        public_pem = public_key.public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo
+        ).decode()
+
+        # 2. Encrypt private key using password
+        # Generate salt
+        salt = os.urandom(16)
+
+        # Derive AES key
+        kdf = PBKDF2HMAC(
+            algorithm=hashes.SHA256(),
+            length=32,
+            salt=salt,
+            iterations=390000,
+        )
+        aes_key = kdf.derive(password.encode())
+
+        # Serialize private key (plaintext first)
+        private_pem = private_key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption()
+        )
+
+        # AES-CBC encrypt
+        iv = os.urandom(16)
+        cipher = Cipher(algorithms.AES(aes_key), modes.CBC(iv))
+        encryptor = cipher.encryptor()
+
+        # PKCS7 padding
+        padding_len = 16 - (len(private_pem) % 16)
+        private_pem += bytes([padding_len]) * padding_len
+
+        encrypted_private_key = encryptor.update(private_pem) + encryptor.finalize()
+
+        # Final stored format (salt + iv + ciphertext) as base64
+        encrypted_blob = base64.b64encode(salt + iv + encrypted_private_key)
+        
         conn = get_db()
         cur = conn.cursor()
         try:
-            cur.execute("INSERT INTO users (username, password_hash) VALUES (%s,%s)", (username, pw_hash))
+            # Save user with public key
+            cur.execute("INSERT INTO users (username, password_hash, role, public_key) VALUES (%s, %s, %s, %s)",
+                (username, pw_hash, role, public_pem)
+            )       
+                
+            user_id = cur.lastrowid
+
+            # Save encrypted private key to file
+            # with open(f"private_keys/{user_id}.pem.enc", "wb") as f:
+            #     f.write(encrypted_blob) 
+                
             conn.commit()
+            
+            # 🔐 Save encrypted private key into NoSQL (MongoDB)
+            mongo_keys.insert_one({
+                "user_id": user_id,
+                "encrypted_private_key": encrypted_blob,
+                "created_at": datetime.utcnow()
+            })
+            
             flash("Registrasi berhasil. Silakan login.")
             return redirect(url_for('login'))
+        
         except mysql.connector.IntegrityError:
             flash("Username sudah dipakai.")
             return redirect(url_for('register'))
+        
         finally:
             cur.close(); conn.close()
     return render_template('register.html')
@@ -62,8 +150,13 @@ def login():
         if user and check_password_hash(user['password_hash'], password):
             session['user_id'] = user['id']
             session['username'] = user['username']
+            session['role'] = user['role']   # <-- simpan role
             flash("Login berhasil.")
-            return redirect(url_for('upload_report'))
+            # redirect berdasarkan role
+            if user['role'] == "organization":
+                return redirect(url_for('upload_report'))  # halaman khusus org
+            elif user['role'] == "consultant":
+                return redirect(url_for('request_access'))  # konsult dashboard
         else:
             flash("Login gagal.")
             return redirect(url_for('login'))
@@ -85,6 +178,260 @@ def login_required(func):
             return redirect(url_for('login'))
         return func(*args, **kwargs)
     return wrapper
+
+# -------------------------
+#  Request Access page by Consult
+# -------------------------
+@app.route('/req-access')
+@login_required
+def request_access_page():
+    user_id = session['user_id']
+    conn = get_db()
+    cur = conn.cursor(dictionary=True)
+
+    # Ambil semua file
+    cur.execute("""
+        SELECT ef.id, ef.filename, ef.stored_filename, ef.algorithm, ef.created_at, ar.status AS access_status 
+        FROM encrypted_files ef
+        LEFT JOIN access_requests ar 
+            ON ar.file_id = ef.id AND ar.requester_id = %s
+        ORDER BY created_at DESC
+    """, (user_id,))
+    files = cur.fetchall()
+
+    cur.close()
+    conn.close()
+
+    return render_template('req-access.html', files=files)
+
+
+@app.route('/req-access', methods=['POST'])
+@login_required
+def request_access():
+    file_id = request.form.get('file_id')
+    consultant_id = session['user_id']
+
+    conn = get_db()
+    cur = conn.cursor(dictionary=True)
+
+ # 1. Ambil owner_id dari file
+    cur.execute("SELECT owner_id FROM encrypted_files WHERE id=%s", (file_id,))
+    file_data = cur.fetchone()
+
+    if not file_data:
+        flash("File tidak ditemukan!", "danger")
+        return redirect(url_for('request_access_page'))
+
+    owner_id = file_data['owner_id']
+
+    # 2. Masukkan ke tabel access_requests
+    cur = conn.cursor()
+    cur.execute("""
+        INSERT INTO access_requests (file_id, requester_id, owner_id, status)
+        VALUES (%s, %s, %s, %s)
+    """, (file_id, consultant_id, owner_id, 'pending'))
+
+    conn.commit()
+    cur.close()
+    conn.close()
+
+    flash("Request access berhasil dikirim!", "success")
+
+    return redirect(url_for('request_access_page'))
+
+    
+    # conn = get_db(); cur = conn.cursor(dictionary=True)
+    # # File yang dimiliki user (owner)
+    # cur.execute("""
+    #     SELECT id, filename, stored_filename, algorithm, created_at
+    #     FROM encrypted_files 
+        
+    # """, )
+    # owned_files = cur.fetchall()
+    
+    # # File yang dibagikan ke user (shared)
+    # cur.execute("""
+    #     SELECT ef.id, ef.filename, ef.stored_filename, ef.algorithm, ef.created_at, 'shared' as source
+    #     FROM encrypted_files ef 
+    #     JOIN shared_files sf ON ef.id = sf.file_id 
+    #     WHERE sf.shared_user_id=%s
+    # """, (session['user_id'],))
+    # shared_files = cur.fetchall()
+    
+    # files = owned_files + shared_files
+    # files.sort(key=lambda x: x['created_at'], reverse=True)
+    # cur.execute("SELECT id, username FROM users WHERE id <> %s ORDER BY username ASC", (session['user_id'],))
+    # users = cur.fetchall()
+    # cur.close(); conn.close()
+    # return render_template('req-access.html', files=files, users=users)
+
+# -------------------------
+#  Manage Request page by Org
+# -------------------------
+@app.route('/manage-req')
+@login_required
+def manage_request():
+    owner_id = session['user_id']
+
+    conn = get_db()
+    cur = conn.cursor(dictionary=True)
+
+    cur.execute("""
+        SELECT 
+            ar.id AS request_id,
+            ar.file_id,
+            ar.requester_id,
+            ar.status,
+            ar.request_time AS request_date,
+            u.username AS requester_name,
+            f.filename,
+            f.algorithm,
+            f.created_at AS file_created
+        FROM access_requests ar
+        JOIN encrypted_files f ON ar.file_id = f.id
+        JOIN users u ON ar.requester_id = u.id
+        WHERE ar.owner_id = %s
+          AND ar.status = 'pending'
+        ORDER BY ar.request_time DESC
+    """, (owner_id,))
+
+    pending_requests = cur.fetchall()
+
+    cur.close()
+    conn.close()
+
+    return render_template(
+        'manage-req.html',
+        pending_requests=pending_requests
+    )
+
+# -------------------------
+# APPROVE REQUEST - Fixed Version
+# -------------------------
+@app.route('/approve/<int:request_id>', methods=['POST'])
+@login_required
+def approve_request(request_id):
+    conn = get_db()
+    cur = conn.cursor(dictionary=True)
+
+    try:
+        # 1. Ambil data request
+        cur.execute("""
+            SELECT 
+                ar.file_id, 
+                ar.requester_id, 
+                ar.owner_id,
+                ef.symmetric_key_b64,
+                ef.algorithm
+            FROM access_requests ar
+            JOIN encrypted_files ef ON ef.id = ar.file_id
+            WHERE ar.id = %s
+        """, (request_id,))
+        req = cur.fetchone()
+
+        if not req:
+            flash("Request tidak ditemukan!", "danger")
+            return redirect(url_for('manage_request'))
+        
+        # ✅ CEK APAKAH SYMMETRIC KEY ADA
+        if not req['symmetric_key_b64']:
+            flash(f"❌ File '{req['filename']}' tidak memiliki symmetric key! File ini diupload sebelum fitur RSA diimplementasikan.", "danger")
+            return redirect(url_for('manage_request'))
+
+        # Verifikasi bahwa yang approve adalah owner
+        if req['owner_id'] != session['user_id']:
+            flash("Anda tidak berhak menyetujui request ini!", "danger")
+            return redirect(url_for('manage_request'))
+
+        file_id = req['file_id']
+        consultant_id = req['requester_id']
+        encrypted_symmetric_key = req['symmetric_key_b64']
+        
+        # 2. Ambil public key consultant
+        cur.execute("SELECT public_key FROM users WHERE id=%s", (consultant_id,))
+        consultant = cur.fetchone()
+        
+        if not consultant:
+            flash("Consultant tidak ditemukan!", "danger")
+            return redirect(url_for('manage_request'))
+        
+        consultant_public_key = consultant['public_key']
+        
+        # 3. Decrypt symmetric key dengan private key organization
+        from crypto_algorithms.rsa_encryptor import rsa_decrypt_with_private_key, rsa_encrypt_with_public_key
+        
+        # Path ke encrypted private key organization
+        # org_private_key_path = f"private_keys/{session['user_id']}.pem.enc"
+        
+        # Decrypt symmetric key (perlu password organization)
+        # CATATAN: Dalam implementasi nyata, minta password dari form
+        # Untuk demo, kita ambil dari session atau request
+        org_password = request.form.get('owner_password', '').strip()
+        
+        if not org_password:
+            flash("Password diperlukan untuk decrypt symmetric key!", "warning")
+            return redirect(url_for('manage_request'))
+        
+        try:
+            # Decrypt symmetric key dengan private key organization
+            symmetric_key_bytes = rsa_decrypt_with_private_key(
+                session['user_id'],
+                org_password,
+                encrypted_symmetric_key
+            )
+            
+                        
+            # 4. Encrypt symmetric key dengan public key consultant
+            encrypted_for_consultant = rsa_encrypt_with_public_key(
+                consultant_public_key,
+                symmetric_key_bytes
+            )
+            
+            # 5. Update request status
+            cur.execute("""
+                UPDATE access_requests
+                SET status='approved', 
+                    consultant_aes_key=%s,
+                    response_time=NOW()
+                WHERE id=%s
+            """, (encrypted_for_consultant, request_id))
+            
+            conn.commit()
+            
+            flash("✅ Access approved! Symmetric key berhasil di-share ke consultant.", "success")
+            
+        except ValueError as ve:
+            flash(f"❌ Password salah atau terjadi kesalahan: {str(ve)}", "danger")
+            return redirect(url_for('manage_request'))
+        except Exception as e:
+            flash(f"❌ Gagal decrypt/encrypt key: {str(e)}", "danger")
+            return redirect(url_for('manage_request'))
+
+    except Exception as e:
+        conn.rollback()
+        flash(f"❌ Error: {str(e)}", "danger")
+    finally:
+        cur.close()
+        conn.close()
+
+    return redirect(url_for('manage_request'))
+
+# -------------------------
+# REJECT REQUEST
+# -------------------------
+@app.route('/reject/<int:request_id>', methods=['POST'])
+@login_required
+def reject_request(request_id):
+    conn = get_db()
+    cur = conn.cursor()
+
+    cur.execute("UPDATE access_requests SET status='rejected' WHERE id=%s", (request_id,))
+    conn.commit()
+
+    flash("Request rejected successfully.", "danger")
+    return redirect(url_for('manage_request'))
+
+
 
 # -------------------------
 # Performance page
@@ -179,8 +526,14 @@ def profile():
                 return redirect(url_for('profile'))
             
             data = image.read()
-            conn = get_db(); cur = conn.cursor()
+            conn = get_db(); cur = conn.cursor(dictionary=True)
             try:
+                # Ambil RSA public key user
+                cur.execute("SELECT public_key FROM users WHERE id=%s", (session['user_id'],))
+                row = cur.fetchone()
+                public_key_pem = row['public_key'].encode()
+                public_key = load_pem_public_key(public_key_pem)
+
                 for a in algos:
                     timestamp = int(time.time() * 1000) # milliseconds      
                     
@@ -212,12 +565,22 @@ def profile():
                         ef.write(ciphertext)
 
                     # DB insert
+                    encrypted_key = public_key.encrypt(
+                        key_val.encode(),
+                        padding.OAEP(
+                            mgf=padding.MGF1(algorithm=hashes.SHA256()),
+                            algorithm=hashes.SHA256(),
+                            label=None
+                        )
+                    )
+
+                    encrypted_key_b64 = base64.b64encode(encrypted_key).decode()                    
                     cur.execute(
                         """
-                        INSERT INTO encrypted_files (owner_id, filename, stored_filename, algorithm, iv, ciphertext, ciphertext_size, enc_time, file_type)
-                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                        INSERT INTO encrypted_files (owner_id, filename, stored_filename, algorithm, iv, ciphertext, ciphertext_size, enc_time, file_type, symmetric_key_b64)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                         """,
-                        (session['user_id'], filename, stored_name, a, iv, ciphertext, size, enc_time, file_type),
+                        (session['user_id'], filename, stored_name, a, iv, ciphertext, size, enc_time, file_type, encrypted_key_b64),
                     )
                     file_id = cur.lastrowid
                     cur.execute(
@@ -285,8 +648,12 @@ def upload_report():
         ext_no_dot = ext.lower().lstrip('.')
         stored_name1 = f"{base_name}{ext}"
         upload_path = os.path.join(UPLOAD_FOLDER, stored_name1)
+        
+        data = report.read()
+        report.seek(0)
+
         with open(upload_path, 'wb') as f:
-            report.save(f)
+            f.write(data)
 
         if ext_no_dot in ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'tiff']:
             file_type = 'image'
@@ -298,8 +665,12 @@ def upload_report():
             file_type = 'other'
 
         data = report.read()
-        conn = get_db(); cur = conn.cursor()
+        conn = get_db(); cur = conn.cursor(dictionary=True)
         try:
+            cur.execute("SELECT public_key FROM users WHERE id=%s", (session['user_id'],))
+            row = cur.fetchone()
+            public_key_pem = row['public_key'].encode()            
+            public_key = load_pem_public_key(public_key_pem)
             for a in algos:
                 timestamp = int(time.time() * 1000) # milliseconds      
                 
@@ -331,12 +702,23 @@ def upload_report():
                     ef.write(ciphertext)
 
                 # DB insert
+                encrypted_key = public_key.encrypt(
+                    key_val.encode(),
+                    padding.OAEP(
+                        mgf=padding.MGF1(algorithm=hashes.SHA256()),
+                        algorithm=hashes.SHA256(),
+                        label=None
+                    )
+                )
+
+                encrypted_key_b64 = base64.b64encode(encrypted_key).decode()
+
                 cur.execute(
                     """
-                    INSERT INTO encrypted_files (owner_id, filename, stored_filename, algorithm, iv, ciphertext, ciphertext_size, enc_time, file_type)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    INSERT INTO encrypted_files (owner_id, filename, stored_filename, algorithm, iv, ciphertext, ciphertext_size, enc_time, file_type, symmetric_key_b64)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     """,
-                    (session['user_id'], filename, stored_name, a, iv, ciphertext, size, enc_time, file_type),
+                    (session['user_id'], filename, stored_name, a, iv, ciphertext, size, enc_time, file_type, encrypted_key_b64),
                 )
                 conn.commit()
                 file_id = cur.lastrowid
@@ -414,6 +796,161 @@ def files_list():
     users = cur.fetchall()
     cur.close(); conn.close()
     return render_template('files.html', files=files, users=users)
+
+# -------------------------
+# Consultant: View Approved Files
+# -------------------------
+@app.route('/my-access')
+@login_required
+def my_access():
+    """Halaman untuk consultant melihat file yang sudah di-approve"""
+    consultant_id = session['user_id']
+    
+    conn = get_db()
+    cur = conn.cursor(dictionary=True)
+    
+    # Ambil semua request yang sudah approved
+    cur.execute("""
+        SELECT 
+            ar.id AS request_id,
+            ar.file_id,
+            ar.consultant_aes_key,
+            ar.response_time,
+            ef.filename,
+            ef.algorithm,
+            ef.stored_filename,
+            ef.file_type,
+            ef.created_at,
+            u.username AS owner_name
+        FROM access_requests ar
+        JOIN encrypted_files ef ON ar.file_id = ef.id
+        JOIN users u ON ef.owner_id = u.id
+        WHERE ar.requester_id = %s 
+          AND ar.status = 'approved'
+        ORDER BY ar.response_time DESC
+    """, (consultant_id,))
+    
+    approved_files = cur.fetchall()
+    
+    cur.close()
+    conn.close()
+    
+    return render_template('my_access.html', files=approved_files)
+
+@app.route('/decrypt-shared/<int:file_id>', methods=['GET', 'POST'])
+@login_required
+def decrypt_shared_file(file_id):
+    """Consultant decrypt file yang sudah di-share"""
+    consultant_id = session['user_id']
+    
+    conn = get_db()
+    cur = conn.cursor(dictionary=True)
+    
+    # Ambil data file + encrypted key untuk consultant
+    cur.execute("""
+        SELECT 
+            ef.*,
+            ar.consultant_aes_key
+        FROM encrypted_files ef
+        JOIN access_requests ar ON ar.file_id = ef.id
+        WHERE ef.id = %s 
+          AND ar.requester_id = %s 
+          AND ar.status = 'approved'
+    """, (file_id, consultant_id))
+    
+    f = cur.fetchone()
+    cur.close()
+    conn.close()
+    
+    if not f:
+        flash('❌ Anda tidak memiliki akses ke file ini!', 'danger')
+        return redirect(url_for('my_access'))
+    
+    if request.method == 'POST':
+        # 1. Ambil password consultant dari form
+        consultant_password = request.form.get('consultant_password', '').strip()
+        
+        if not consultant_password:
+            flash('Password diperlukan untuk decrypt!', 'warning')
+            return redirect(url_for('my_access'))
+        
+        try:
+            from crypto_algorithms.rsa_encryptor import rsa_decrypt_with_private_key
+            
+            # 2. Decrypt symmetric key dengan private key consultant
+            # consultant_private_key_path = f"private_keys/{consultant_id}.pem.enc"
+            
+            symmetric_key_bytes = rsa_decrypt_with_private_key(
+                consultant_id,
+                consultant_password,
+                f['consultant_aes_key']  # Encrypted key dari organization
+            )
+            
+            # Convert bytes ke string (karena key aslinya string)
+            symmetric_key = symmetric_key_bytes.decode('utf-8')
+            
+            print(f"🔍 DEBUG - Decrypted symmetric key: {symmetric_key}")
+            
+            # 3. Decrypt file dengan symmetric key
+            algorithm = f['algorithm']
+            ciphertext = f['ciphertext']
+            iv = f['iv']
+            
+            if algorithm == 'AES':
+                plaintext, dec_time = aes_decrypt_bytes(ciphertext, symmetric_key, iv)
+            elif algorithm == 'DES':
+                plaintext, dec_time = des_decrypt_bytes(ciphertext, symmetric_key, iv)
+            elif algorithm == 'RC4':
+                plaintext, dec_time = rc4_decrypt_bytes(ciphertext, symmetric_key)
+            else:
+                flash('Algoritma tidak dikenal!', 'danger')
+                return redirect(url_for('my_access'))
+            
+            # 4. Save decrypted file
+            filename = f['filename']
+            base_name, ext = os.path.splitext(filename)
+            timestamp = int(time.time() * 1000)
+            decrypted_filename = f"decrypted_{timestamp}_{base_name}{ext}"
+            decrypted_path = os.path.join(DECRYPTED_FOLDER, decrypted_filename)
+            
+            with open(decrypted_path, 'wb') as df:
+                df.write(plaintext)
+            
+            # 5. Log decrypt activity
+            try:
+                conn = get_db()
+                cur = conn.cursor()
+                cur.execute("""
+                    INSERT INTO logs (user_id, file_id, operation, algorithm, duration)
+                    VALUES (%s,%s,%s,%s,%s)
+                """, (consultant_id, file_id, 'decrypt', algorithm, dec_time))
+                
+                cur.execute("""
+                    INSERT INTO decrypted_files (encrypted_id, user_id, decrypted_filename, dec_time)
+                    VALUES (%s,%s,%s,%s)
+                """, (file_id, consultant_id, decrypted_filename, dec_time))
+                
+                conn.commit()
+                cur.close()
+                conn.close()
+            except Exception as log_error:
+                print(f"Warning: Could not save log: {log_error}")
+            
+            flash(f'✅ File berhasil didekripsi: {filename}', 'success')
+            return send_from_directory(DECRYPTED_FOLDER, decrypted_filename, 
+                                      as_attachment=True, download_name=filename)
+            
+        except ValueError as ve:
+            flash(f'❌ Password salah: {str(ve)}', 'danger')
+            return redirect(url_for('my_access'))
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            flash(f'❌ Gagal decrypt file: {str(e)}', 'danger')
+            return redirect(url_for('my_access'))
+    
+    # GET request - show decrypt form
+    return render_template('decrypt_shared.html', file=f)
 
 # -------------------------
 # Share file

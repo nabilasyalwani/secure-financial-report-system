@@ -40,48 +40,93 @@
         <div class="collapse navbar-collapse" id="navbarNav">
           <ul class="navbar-nav me-auto">
             {% if session.get('user_id') %}
-            <li class="nav-item">
-              <a
-                class="nav-link {{ 'active' if request.endpoint == 'upload_report' }}"
-                href="{{ url_for('upload_report') }}"
-              >
-                <i class="bi bi-cloud-upload-fill me-1"></i> Upload Report
-              </a>
-            </li>
-            <li class="nav-item">
-              <a
-                class="nav-link {{ 'active' if request.endpoint == 'files_list' }}"
-                href="{{ url_for('files_list') }}"
-              >
-                <i class="bi bi-folder-fill me-1"></i> Files
-              </a>
-            </li>
-            <li class="nav-item">
-              <a
-                class="nav-link {{ 'active' if request.endpoint == 'profile' }}"
-                href="{{ url_for('profile') }}"
-              >
-                <i class="bi bi-person-circle me-1"></i> Profile
-              </a>
-            </li>
-            <li class="nav-item">
-              <a
-                class="nav-link {{ 'active' if request.endpoint == 'performance' }}"
-                href="{{ url_for('performance') }}"
-              >
-                <i class="bi bi-graph-up me-1"></i> Performance
-              </a>
-            </li>
+        
+                {# ============================
+                   ORGANIZATION MENU
+                ============================= #}
+                {% if session.role == 'organization' %}
+                <li class="nav-item">
+                  <a
+                    class="nav-link {{ 'active' if request.endpoint == 'upload_report' }}"
+                    href="{{ url_for('upload_report') }}"
+                  >
+                    <i class="bi bi-cloud-upload-fill me-1"></i> Upload Report
+                  </a>
+                </li>
+        
+                <li class="nav-item">
+                  <a
+                    class="nav-link {{ 'active' if request.endpoint == 'manage_request' }}"
+                    href="{{ url_for('manage_request') }}" 
+                  >
+                    <i class="bi bi-clock-history me-1"></i> Manage Request
+                  </a>
+                </li>
+
+                <li class="nav-item">
+                  <a
+                    class="nav-link {{ 'active' if request.endpoint == 'files_list' }}"
+                    href="{{ url_for('files_list') }}"
+                  >
+                    <i class="bi bi-folder-fill me-1"></i> Files
+                  </a>
+                </li>
+                {% endif %}
+        
+                {# ============================
+                   CONSULTANT MENU
+                ============================= #}
+                {% if session.role == 'consultant' %}
+                <li class="nav-item">
+                  <a
+                    class="nav-link {{ 'active' if request.endpoint == 'request_access_page' }}"
+                    href="{{ url_for('request_access') }}"
+                  >
+                    <i class="bi bi-send-check-fill me-1"></i> Request Access
+                  </a>
+                </li>
+
+                <li class="nav-item">
+                  <a 
+                    class="nav-link {{ 'active' if request.endpoint == 'my_access' }}" 
+                    href="{{ url_for('my_access') }}">
+                    <i class="bi bi-folder-check me-1"></i> My Access
+                  </a>
+                </li>
+                {% endif %}
+        
+                {# ============================
+                   MENU YANG SAMA UNTUK KEDUA ROLE
+                ============================= #}
+        
+                <li class="nav-item">
+                  <a
+                    class="nav-link {{ 'active' if request.endpoint == 'profile' }}"
+                    href="{{ url_for('profile') }}"
+                  >
+                    <i class="bi bi-person-circle me-1"></i> Profile
+                  </a>
+                </li>
+        
+                <li class="nav-item">
+                  <a
+                    class="nav-link {{ 'active' if request.endpoint == 'performance' }}"
+                    href="{{ url_for('performance') }}"
+                  >
+                    <i class="bi bi-graph-up me-1"></i> Performance
+                  </a>
+                </li>
+        
             {% endif %}
           </ul>
+        
           <ul class="navbar-nav">
             {% if session.get('user_id') %}
             <li class="nav-item">
               <span
                 class="navbar-text d-flex align-items-center text-light px-3"
               >
-                <i class="bi bi-person-badge me-1"></i> Hi,
-                <strong>{{ session.get('username') }}</strong>
+                <i class="bi bi-person-badge me-1"></i> Hi,&nbsp;<strong>{{ session.get('username') }}</strong>
               </span>
             </li>
             <li class="nav-item">

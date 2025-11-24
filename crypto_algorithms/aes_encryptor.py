@@ -21,3 +21,4 @@ def aes_decrypt_bytes(ciphertext_bytes: bytes, key: str, iv: bytes):
     cipher = AES.new(key_bytes, AES.MODE_CBC, iv)
     plaintext = unpad(cipher.decrypt(ct), AES.block_size)
     return plaintext, time.perf_counter() - start_time
+

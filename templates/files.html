@@ -39,9 +39,11 @@
           <th class="fw-semibold text-center">
             <i class="bi bi-download me-1"></i> Decrypt
           </th>
-          <th class="fw-semibold text-center">
-            <i class="bi bi-share-fill me-1"></i> Share
-          </th>
+          {% if session.role == 'organization' %}
+            <th class="fw-semibold text-center">
+              <i class="bi bi-share-fill me-1"></i> Share
+            </th>
+          {%endif%}
         </tr>
       </thead>
       <tbody>
@@ -86,6 +88,7 @@
             </a>
           </td>
           <td class="text-center">
+            {% if session.role == 'organization' %}
             <a
               class="btn btn-sm btn-outline-primary px-3 btn-share"
               href="{{ url_for('share_file', file_id=f.id) }}"
@@ -94,7 +97,8 @@
             >
               <i class="bi bi-share-fill"></i>
             </a>
-          </td>
+            {% endif %}
+          </td>          
         </tr>
         {% endfor %} {% else %}
         <tr>
@@ -105,13 +109,20 @@
             >
               <i class="bi bi-folder2-open"></i>
             </div>
-            <p class="mb-2">Belum ada file yang diupload</p>
-            <a
-              href="{{ url_for('upload_report') }}"
-              class="btn btn-primary btn-sm mt-2"
-              >Upload File Sekarang</a
-            >
-          </td>
+            <p class="mb-2">
+              {% if session.role == 'organization' %}
+                Belum ada file yang Anda upload
+              {% else %}
+                Tidak ada file yang dibagikan kepada Anda
+              {% endif %}
+            </p>
+            
+            {% if session.role == 'organization' %}
+            <a href="{{ url_for('upload_report') }}" class="btn btn-primary btn-sm mt-2">
+                Upload File Sekarang
+            </a>
+            {% endif %}
+            </td>
         </tr>
         {% endif %}
       </tbody>
