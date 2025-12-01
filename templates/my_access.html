@@ -1,6 +1,5 @@
-{% extends 'base.html' %}
-{% block title %}My Access | Keamanan Informasi{% endblock %}
-{% block content %}
+{% extends 'base.html' %} {% block title %}My Access | Keamanan Informasi{%
+endblock %} {% block content %}
 
 <div class="mb-4">
   <h1 class="h3 fw-bold text-primary">
@@ -18,36 +17,72 @@
           <th><i class="bi bi-building me-1"></i> Owner</th>
           <th><i class="bi bi-shield-lock me-1"></i> Algorithm</th>
           <th><i class="bi bi-calendar-check me-1"></i> Approved At</th>
-          <th class="text-center"><i class="bi bi-download me-1"></i> Action</th>
+          <th class="text-center">
+            <i class="bi bi-download me-1"></i> Action
+          </th>
+          <th class="text-center">
+            <i class="bi bi-person-check me-1"></i> Verification
+          </th>
         </tr>
       </thead>
       <tbody>
-        {% if files %}
-          {% for f in files %}
-          <tr>
-            <td><strong>{{ f.filename }}</strong></td>
-            <td>{{ f.owner_name }}</td>
-            <td><span class="badge bg-primary">{{ f.algorithm }}</span></td>
-            <td class="text-muted small">{{ f.response_time }}</td>
-            <td class="text-center">
-              <form method="POST" action="{{ url_for('decrypt_shared_file', file_id=f.file_id) }}" class="d-inline">
-                <input type="password" name="consultant_password" 
-                       placeholder="Your password" class="form-control form-control-sm d-inline-block" 
-                       style="width: 150px;" required>
-                <button type="submit" class="btn btn-sm btn-success ms-2">
-                  <i class="bi bi-unlock me-1"></i> Decrypt & Download
-                </button>
-              </form>
-            </td>
-          </tr>
-          {% endfor %}
-        {% else %}
-          <tr>
-            <td colspan="5" class="text-center py-5 text-muted">
-              <i class="bi bi-inbox" style="font-size: 3rem; opacity: 0.3"></i>
-              <p class="mt-3">Belum ada file yang di-share ke Anda</p>
-            </td>
-          </tr>
+        {% if files %} {% for f in files %}
+        <tr>
+          <td><strong>{{ f.filename }}</strong></td>
+          <td>{{ f.owner_name }}</td>
+          <td><span class="badge bg-primary">{{ f.algorithm }}</span></td>
+          <td class="text-muted small">{{ f.response_time }}</td>
+          <td class="text-center">
+            <form
+              method="POST"
+              action="{{ url_for('decrypt_shared_file', file_id=f.file_id) }}"
+              class="d-inline"
+            >
+              <input
+                type="password"
+                name="consultant_password"
+                placeholder="Your password"
+                class="form-control form-control-sm d-inline-block"
+                style="width: 150px"
+                required
+              />
+              <button type="submit" class="btn btn-sm btn-success ms-2">
+                <i class="bi bi-unlock me-1"></i> Decrypt & Download
+              </button>
+            </form>
+          </td>
+          <td class="text-center">
+            {% if not f.verified %}
+            <form
+              method="POST"
+              action="{{ url_for('verify_shared_file', file_id=f.file_id) }}"
+              class="d-inline"
+            >
+              <button type="submit" class="btn btn-sm btn-info ms-2">
+                <i class="bi bi-check2-circle me-1"></i> Verify
+              </button>
+            </form>
+            {% else %}
+            <form
+              method="POST"
+              action="{{ url_for('cancel_verify_file', file_id=f.file_id) }}"
+              class="d-inline"
+            >
+              <button type="submit" class="btn btn-sm btn-info ms-2">
+                <i class="bi bi-x-circle me-1"></i> Cancel Verification
+              </button>
+            </form>
+            {% endif %}
+          </td>
+          {% endfor %} {% else %}
+        </tr>
+
+        <tr>
+          <td colspan="5" class="text-center py-5 text-muted">
+            <i class="bi bi-inbox" style="font-size: 3rem; opacity: 0.3"></i>
+            <p class="mt-3">Belum ada file yang di-share ke Anda</p>
+          </td>
+        </tr>
         {% endif %}
       </tbody>
     </table>

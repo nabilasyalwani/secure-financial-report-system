@@ -77,6 +77,31 @@ document.querySelectorAll(".btn-decrypt").forEach((btn) => {
   });
 });
 
+const signModalEl = document.getElementById("signModal");
+const signFilenameInput = document.getElementById("signFilename");
+const signForm = document.getElementById("signForm");
+const signModal = signModalEl
+  ? new bootstrap.Modal(signModalEl, { backdrop: true, keyboard: true })
+  : null;
+
+document.querySelectorAll(".btn-sign").forEach((btn) => {
+  btn.addEventListener("click", function (e) {
+    e.preventDefault();
+    const actionUrl = this.getAttribute("href");
+    const filename = this.getAttribute("data-filename") || "";
+
+    if (signForm) signForm.setAttribute("action", actionUrl);
+    if (signFilenameInput) signFilenameInput.value = filename;
+    if (signModal) signModal.show();
+  });
+});
+
+if (signModalEl) {
+  signModalEl.addEventListener("hidden.bs.modal", function () {
+    if (signForm) signForm.reset();
+  });
+}
+
 if (decryptModalEl) {
   decryptModalEl.addEventListener("hidden.bs.modal", function () {
     if (decryptForm) decryptForm.reset();

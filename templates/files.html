@@ -40,9 +40,12 @@
             <i class="bi bi-download me-1"></i> Decrypt
           </th>
           {% if session.role == 'organization' %}
-            <th class="fw-semibold text-center">
-              <i class="bi bi-share-fill me-1"></i> Share
-            </th>
+          <th class="fw-semibold text-center">
+            <i class="bi bi-share-fill me-1"></i> Share
+          </th>
+          <th class="fw-semibold text-center">
+            <i class="bi bi-pencil-square me-1"></i> Sign
+          </th>
           {%endif%}
         </tr>
       </thead>
@@ -98,7 +101,29 @@
               <i class="bi bi-share-fill"></i>
             </a>
             {% endif %}
-          </td>          
+          </td>
+          <td class="text-center">
+            {% if session.role == 'organization' %} {% if f.verified == 1 and
+            f.signed == 0 %}
+            <a
+              class="btn btn-sm btn-gradient-blue px-3 btn-sign"
+              href="{{ url_for('sign_file', file_id=f.id) }}"
+              data-filename="{{ f.filename }}"
+              title="Sign file terenkripsi"
+            >
+              <i class="bi bi-pencil-square"></i>
+            </a>
+            {% elif f.signed == 1 %}
+            <a
+              class="btn btn-sm btn-outline-primary px-3 btn-details"
+              href="{{ url_for('verify_sign_file', file_id=f.id) }}"
+              data-filename="{{ f.filename }}"
+              title="Signed file details"
+            >
+              <span>Details</span>
+            </a>
+            {% endif %} {% endif %}
+          </td>
         </tr>
         {% endfor %} {% else %}
         <tr>
@@ -110,19 +135,20 @@
               <i class="bi bi-folder2-open"></i>
             </div>
             <p class="mb-2">
-              {% if session.role == 'organization' %}
-                Belum ada file yang Anda upload
-              {% else %}
-                Tidak ada file yang dibagikan kepada Anda
-              {% endif %}
+              {% if session.role == 'organization' %} Belum ada file yang Anda
+              upload {% else %} Tidak ada file yang dibagikan kepada Anda {%
+              endif %}
             </p>
-            
+
             {% if session.role == 'organization' %}
-            <a href="{{ url_for('upload_report') }}" class="btn btn-primary btn-sm mt-2">
-                Upload File Sekarang
+            <a
+              href="{{ url_for('upload_report') }}"
+              class="btn btn-primary btn-sm mt-2"
+            >
+              Upload File Sekarang
             </a>
             {% endif %}
-            </td>
+          </td>
         </tr>
         {% endif %}
       </tbody>
@@ -256,4 +282,174 @@
     </div>
   </div>
 </div>
-{% endblock %}
+
+<!-- Sign Modal  -->
+<div
+  class="modal fade"
+  id="signModal"
+  tabindex="-1"
+  aria-labelledby="signModalLabel"
+  aria-hidden="true"
+>
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content border-0 shadow-lg rounded-4">
+      <div class="modal-header bg-gradient-blue text-white rounded-4">
+        <h5 class="modal-title" id="signModalLabel">
+          <i class="bi bi-pencil-square me-2"></i>Sign File
+        </h5>
+        <button
+          type="button"
+          class="btn-close btn-close-white"
+          data-bs-dismiss="modal"
+          aria-label="Close"
+        ></button>
+      </div>
+      <form id="signForm" method="post" action="#">
+        <div class="modal-body">
+          <div class="mb-3">
+            <label class="form-label fw-semibold text-secondary">File</label>
+            <input
+              type="text"
+              id="signFilename"
+              class="form-control"
+              readonly
+            />
+          </div>
+          <div class="mb-2">
+            <label class="form-label fw-semibold text-secondary"
+              >Masukkan Signature</label
+            >
+            <input
+              type="password"
+              id="signPassword"
+              class="form-control"
+              name="key_password"
+              placeholder="Masukkan passphrase untuk key privat Anda"
+              required
+            />
+            <div class="form-text">
+              Masukkan signature untuk menandatangani file.
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button
+            type="button"
+            class="btn btn-outline-secondary"
+            data-bs-dismiss="modal"
+          >
+            Batal
+          </button>
+          <button type="submit" class="btn btn-primary">
+            <i class="bi bi-pencil-square me-1"></i> Sign
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<!-- Signature Details Modal -->
+<div
+  class="modal fade"
+  id="signDetailsModal"
+  tabindex="-1"
+  aria-labelledby="signDetailsLabel"
+  aria-hidden="true"
+>
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content border-0 shadow-lg rounded-4">
+      <div class="modal-header bg-gradient-blue text-white rounded-4">
+        <h5 class="modal-title" id="signDetailsLabel">
+          <i class="bi bi-card-checklist me-2"></i>Signature Details
+        </h5>
+        <button
+          type="button"
+          class="btn-close btn-close-white"
+          data-bs-dismiss="modal"
+          aria-label="Close"
+        ></button>
+      </div>
+      <div class="modal-body">
+        <div class="mb-2">
+          <strong>File:</strong> <span id="sigFileName">-</span>
+        </div>
+        <div class="mb-2">
+          <strong>Status:</strong> <span id="sigIsValid">-</span>
+        </div>
+        <div class="mb-2">
+          <strong>Intact:</strong> <span id="sigIntact">-</span>
+        </div>
+        <div class="mb-2">
+          <strong>Document MDP OK:</strong> <span id="sigDocMdp">-</span>
+        </div>
+        <div class="mb-2">
+          <strong>Signer:</strong> <span id="sigBy">-</span>
+        </div>
+        <div class="mb-2">
+          <strong>Signer Cert:</strong>
+          <span id="sigCert">-</span>
+        </div>
+        <div class="mb-2">
+          <strong>Timestamp Validity:</strong> <span id="sigTimestamp">-</span>
+        </div>
+        <div class="mb-2">
+          <strong>Modifications:</strong> <span id="sigMods">-</span>
+        </div>
+        <div class="mb-2 text-danger" id="sigError" style="display: none"></div>
+      </div>
+      <div class="modal-footer">
+        <button
+          type="button"
+          class="btn btn-outline-secondary"
+          data-bs-dismiss="modal"
+        >
+          Close
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+{% if sign_details %}
+<script id="signDetailsJson" type="application/json">
+  {{ sign_details|tojson }}
+</script>
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    try {
+      const jsonEl = document.getElementById("signDetailsJson");
+      if (!jsonEl) return;
+      const data = JSON.parse(jsonEl.textContent || "{}");
+      document.getElementById("sigFileName").textContent = data.filename || "-";
+      document.getElementById("sigIsValid").textContent = data.is_valid
+        ? "Valid"
+        : "Invalid";
+      document.getElementById("sigIntact").textContent = data.intact
+        ? "Yes"
+        : "No";
+      document.getElementById("sigDocMdp").textContent = data.docmdp_ok
+        ? "Yes"
+        : "No";
+      document.getElementById("sigBy").textContent =
+        data.signer_common_name || data.sign_by || data.signer_username || "-";
+      document.getElementById("sigCert").textContent = data.signer_cert || "-";
+      document.getElementById("sigTimestamp").textContent =
+        data.timestamp_validity || "-";
+      document.getElementById("sigMods").textContent =
+        data.modifications || "-";
+      if (data.error) {
+        const errEl = document.getElementById("sigError");
+        errEl.style.display = "block";
+        errEl.textContent = data.error;
+      }
+      var modal = new bootstrap.Modal(
+        document.getElementById("signDetailsModal")
+      );
+      modal.show();
+    } catch (e) {
+      console.error("Could not show sign details modal", e);
+    }
+  });
+</script>
+{% endif %} {% endblock %}

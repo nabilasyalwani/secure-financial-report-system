@@ -18,10 +18,17 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
-from datetime import datetime
-
-
+from datetime import datetime, timedelta
+from cryptography import x509
+from cryptography.x509.oid import NameOID
 from pymongo import MongoClient
+from pyhanko.sign.general import load_cert_from_pemder, load_private_key_from_pemder
+from pyhanko.sign.signers import SimpleSigner, PdfSigner, PdfSignatureMetadata
+from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+from pyhanko import stamp
+from pyhanko.pdf_utils.reader import PdfFileReader
+from pyhanko.sign.validation import validate_pdf_signature
+from asn1crypto import x509 as asn1_x509, keys as asn1_keys
 
 mongo_client = MongoClient("mongodb://localhost:27017/")
 mongo_db = mongo_client["security_keys_db"]
@@ -33,8 +40,9 @@ mongo_keys = mongo_db["private_keys"]
 ENCRYPTED_FOLDER = 'encrypted_files'
 DECRYPTED_FOLDER = 'decrypted_files'
 UPLOAD_FOLDER = 'uploads'
+SIGNED_FOLDER = 'signed_files'
 
-for folder in [ENCRYPTED_FOLDER, DECRYPTED_FOLDER, UPLOAD_FOLDER]:
+for folder in [ENCRYPTED_FOLDER, DECRYPTED_FOLDER, UPLOAD_FOLDER, SIGNED_FOLDER]:
     os.makedirs(folder, exist_ok=True)
 
 app = Flask(__name__)
@@ -631,9 +639,6 @@ def upload_report():
         if not report:
             flash('Pilih file terlebih dahulu.')
             return redirect(url_for('upload_report'))
-        if not report.filename.lower().endswith(('.xlsx', '.csv', '.txt')):
-            flash('Pilih file dengan ekstensi .xlsx, .csv, atau .txt.')
-            return redirect(url_for('upload_report'))
         if not algos:
             flash('Pilih minimal satu algoritma.')
             return redirect(url_for('upload_report'))
@@ -775,7 +780,7 @@ def files_list():
     conn = get_db(); cur = conn.cursor(dictionary=True)
     # File yang dimiliki user (owner)
     cur.execute("""
-        SELECT id, filename, stored_filename, algorithm, created_at, 'owned' as source
+        SELECT id, filename, stored_filename, algorithm, created_at, 'owned' as source, verified, signed
         FROM encrypted_files 
         WHERE owner_id=%s
     """, (session['user_id'],))
@@ -794,8 +799,9 @@ def files_list():
     files.sort(key=lambda x: x['created_at'], reverse=True)
     cur.execute("SELECT id, username FROM users WHERE id <> %s ORDER BY username ASC", (session['user_id'],))
     users = cur.fetchall()
+    sign_details = session.pop('sign_details', None)
     cur.close(); conn.close()
-    return render_template('files.html', files=files, users=users)
+    return render_template('files.html', files=files, users=users, sign_details=sign_details)
 
 # -------------------------
 # Consultant: View Approved Files
@@ -816,11 +822,12 @@ def my_access():
             ar.file_id,
             ar.consultant_aes_key,
             ar.response_time,
-            ef.filename,
-            ef.algorithm,
-            ef.stored_filename,
-            ef.file_type,
-            ef.created_at,
+                        ef.filename,
+                        ef.algorithm,
+                        ef.stored_filename,
+                        ef.file_type,
+                        ef.created_at,
+                        ef.verified,
             u.username AS owner_name
         FROM access_requests ar
         JOIN encrypted_files ef ON ar.file_id = ef.id
@@ -951,6 +958,419 @@ def decrypt_shared_file(file_id):
     
     # GET request - show decrypt form
     return render_template('decrypt_shared.html', file=f)
+
+@app.route('/verify_shared/<int:file_id>', methods=['POST'])
+@login_required
+def verify_shared_file(file_id):
+    """Verifikasi file atau informasi dari organisasi oleh consultant"""
+    consultant_id = session['user_id']
+    conn = get_db()
+    cur = conn.cursor(dictionary=True)
+    
+    cur.execute("""
+        SELECT 
+            ef.verified,
+            u.username AS requester_name
+        FROM encrypted_files ef
+        JOIN access_requests ar ON ar.file_id = ef.id
+        JOIN users u ON ar.requester_id = u.id
+        WHERE ef.id = %s and ar.requester_id = %s AND ar.status = 'approved'
+    """, (file_id, consultant_id))
+
+    f = cur.fetchone()
+    is_verified = f['verified']
+    verified_by = f['requester_name']
+    cur.close()
+    conn.close()
+    
+    if is_verified:
+        flash(f'File ini sudah diverifikasi oleh konsultan {verified_by}.', 'success')
+    else:
+        try:
+            conn = get_db()
+            cur = conn.cursor()
+            cur.execute("""
+                UPDATE encrypted_files
+                SET verified=1, verified_by_id=%s
+                WHERE id=%s
+            """, (consultant_id, file_id))
+            conn.commit()
+            cur.close()
+            conn.close()
+            flash('File berhasil diverifikasi.', 'success')
+            is_verified = True
+        except Exception as e:                  
+            flash(f'Gagal memverifikasi file: {e}')
+
+    return redirect(url_for('my_access'))
+
+@app.route('/verify-sign/<int:file_id>')
+@login_required
+def verify_sign_file(file_id: int):
+    conn = get_db(); cur = conn.cursor(dictionary=True)
+    cur.execute("SELECT filename FROM encrypted_files WHERE id=%s", (file_id,))
+    f = cur.fetchone()
+
+    if not f:
+        flash("File tidak ditemukan.", "danger")
+        cur.close(); conn.close()
+        return redirect(url_for('files_list'))
+
+    sign_details = None
+    file_path = "signed_" + f["filename"]
+    try:
+        pdf_path = os.path.join(SIGNED_FOLDER, file_path)
+
+        if not os.path.exists(pdf_path):
+            flash("File asli tidak ditemukan untuk verifikasi signature.", "danger")
+            cur.close(); conn.close()
+            return redirect(url_for('files_list'))
+
+        with open(pdf_path, "rb") as infile:
+            reader = PdfFileReader(infile, strict=False)
+            sigs = getattr(reader, 'embedded_signatures', None)
+            if not sigs or len(sigs) == 0:
+                flash("PDF ini tidak memiliki digital signature.", "danger")
+                cur.close(); conn.close()
+                return redirect(url_for('files_list'))
+            sig = sigs[-1]
+            result = validate_pdf_signature(sig)
+
+            # ---- STATUS VALIDASI ----
+            is_valid = bool(getattr(result, 'intact', False) and getattr(result, 'valid', False) and getattr(result, 'docmdp_ok', False))
+
+            if is_valid:
+                flash("Signature PDF valid dan dokumen tidak diubah sejak ditandatangani.", "success")
+            else:
+                flash("Signature PDF TIDAK valid atau dokumen telah diubah sejak ditandatangani.", "danger")
+
+            try:
+                signer_cert_obj = getattr(result, 'signer_cert', None)
+                signer_cert = None
+                signer_cn = None
+
+                if signer_cert_obj is not None:
+                    try:
+                        attrs = signer_cert_obj.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+                        if attrs:
+                            signer_cn = attrs[0].value
+                        signer_cert = signer_cert_obj.subject.rfc4514_string()
+                    except Exception:
+                        try:
+                            subj = None
+                            if hasattr(signer_cert_obj, 'subject') and hasattr(signer_cert_obj.subject, 'native'):
+                                subj = signer_cert_obj.subject.native
+                            elif hasattr(signer_cert_obj, 'native') and isinstance(signer_cert_obj.native, dict):
+                                subj = signer_cert_obj.native.get('subject')
+
+                            if isinstance(subj, dict):
+                                # subj may contain keys like 'common_name'
+                                signer_cn = subj.get('common_name') or subj.get('cn')
+                            elif isinstance(subj, list):
+                                # list of rdns -> try to find common_name
+                                for rdn in subj:
+                                    if isinstance(rdn, dict):
+                                        if 'common_name' in rdn:
+                                            signer_cn = rdn.get('common_name')
+                                            break
+                            # fallback to string representation
+                            signer_cert = str(signer_cert_obj)
+                        except Exception:
+                            signer_cert = str(signer_cert_obj)
+
+                # fallback: try result.sign_by or signer_name
+                if not signer_cn:
+                    signer_cn = getattr(result, 'sign_by', None) or getattr(result, 'signer_name', None) or None
+
+                # signing/time fields make JSON-safe
+                signing_time = getattr(result, 'signing_time', None)
+                if signing_time is not None:
+                    try:
+                        signing_time = signing_time.isoformat()
+                    except Exception:
+                        signing_time = str(signing_time)
+
+                timestamp_validity = getattr(result, 'timestamp_validity', None)
+                if timestamp_validity is not None:
+                    try:
+                        timestamp_validity = timestamp_validity.isoformat()
+                    except Exception:
+                        timestamp_validity = str(timestamp_validity)
+
+                sign_details = {
+                    'filename': f.get('filename'),
+                    'is_valid': is_valid,
+                    'intact': bool(getattr(result, 'intact', False)),
+                    'docmdp_ok': bool(getattr(result, 'docmdp_ok', False)),
+                    'modifications': str(getattr(result, 'modifications', None)),
+                    'signer_cert': signer_cert,
+                    'signer_common_name': signer_cn,
+                    'signing_time': signing_time,
+                    'timestamp_validity': timestamp_validity,
+                }
+            except Exception:
+                sign_details = {'filename': f.get('filename'), 'error': 'Gagal mengurai hasil validasi.'}
+
+    except Exception as e:
+        flash(f"Gagal memverifikasi signature: {e}", "danger")
+
+    finally:
+        cur.close(); conn.close()
+        if sign_details:
+            session['sign_details'] = sign_details
+        else:
+            session.pop('sign_details', None)
+
+    return redirect(url_for('files_list'))
+
+@app.route('/sign-file/<int:file_id>', methods=['GET', 'POST'])
+@login_required
+def sign_file(file_id: int):
+    owner_id = session['user_id']
+    conn = get_db(); cur = conn.cursor(dictionary=True)
+    cur.execute("SELECT id, owner_id, filename, signed FROM encrypted_files WHERE id=%s", (file_id,))
+    f = cur.fetchone()
+    if not f:
+        flash('File tidak ditemukan.', 'danger')
+        cur.close(); conn.close()
+        return redirect(url_for('files_list'))
+
+    if f['owner_id'] != owner_id:
+        flash('Hanya owner file yang dapat menandatangani file ini.', 'danger')
+        cur.close(); conn.close()
+        return redirect(url_for('files_list'))
+    
+    if f['signed']:
+        flash('File ini sudah ditandatangani sebelumnya.', 'warning')
+        cur.close(); conn.close()
+        return redirect(url_for('files_list'))
+
+    original_path = os.path.join(UPLOAD_FOLDER, f['filename'])
+
+    if request.method == 'POST':
+        key_password = (request.form.get('key_password') or '').strip()
+
+        if not key_password:
+            flash('Passphrase untuk key privat diperlukan.', 'warning')
+            cur.close(); conn.close()
+            return redirect(url_for('files_list'))
+
+        if not os.path.exists(original_path):
+            flash('File asli tidak ditemukan di folder uploads. Tidak dapat menandatangani.', 'warning')
+            cur.close(); conn.close()
+            return redirect(url_for('files_list'))
+
+        # Try to load encrypted private key blob from mongo_keys collection.
+        try:
+            cur.execute('SELECT username FROM users WHERE id=%s', (owner_id,))
+            u = cur.fetchone()
+            username = u['username'] if u else f'user{owner_id}'
+        except Exception:
+            username = f'user{owner_id}'
+
+        private_key_obj = None
+        cert = None
+
+        doc = mongo_keys.find_one({"user_id": owner_id})
+        if doc and doc.get('encrypted_private_key'):
+            try:
+                enc_blob_b64 = doc['encrypted_private_key']
+                enc_blob = base64.b64decode(enc_blob_b64)
+                salt = enc_blob[:16]
+                iv = enc_blob[16:32]
+                ciphertext = enc_blob[32:]
+
+                kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=390000)
+                aes_key = kdf.derive(key_password.encode())
+
+                cipher = Cipher(algorithms.AES(aes_key), modes.CBC(iv))
+                decryptor = cipher.decryptor()
+                padded_private_pem = decryptor.update(ciphertext) + decryptor.finalize()
+                padding_len = padded_private_pem[-1]
+                private_pem = padded_private_pem[:-padding_len]
+
+                private_key_obj = serialization.load_pem_private_key(private_pem, password=None)
+                # create a self-signed cert (in-memory) for signing purposes
+                subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, username)])
+                cert = (
+                    x509.CertificateBuilder()
+                    .subject_name(subject)
+                    .issuer_name(issuer)
+                    .public_key(private_key_obj.public_key())
+                    .serial_number(x509.random_serial_number())
+                    .not_valid_before(datetime.utcnow() - timedelta(days=1))
+                    .not_valid_after(datetime.utcnow() + timedelta(days=3650))
+                    .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+                    .sign(private_key_obj, hashes.SHA256())
+                )
+            except Exception as e:
+                flash(f'Gagal decrypt private key dari database: {e}', 'danger')
+                cur.close(); conn.close()
+                return redirect(url_for('files_list'))
+        else:
+            # No key in DB — generate new keypair and store encrypted blob in mongo
+            try:
+                private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+                subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, username)])
+                cert = (
+                    x509.CertificateBuilder()
+                    .subject_name(subject)
+                    .issuer_name(issuer)
+                    .public_key(private_key.public_key())
+                    .serial_number(x509.random_serial_number())
+                    .not_valid_before(datetime.utcnow() - timedelta(days=1))
+                    .not_valid_after(datetime.utcnow() + timedelta(days=3650))
+                    .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+                    .sign(private_key, hashes.SHA256())
+                )
+
+                # Serialize private pem and encrypt with passphrase-derived AES key
+                private_pem = private_key.private_bytes(
+                    encoding=serialization.Encoding.PEM,
+                    format=serialization.PrivateFormat.PKCS8,
+                    encryption_algorithm=serialization.NoEncryption()
+                )
+                salt = os.urandom(16)
+                kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=390000)
+                aes_key = kdf.derive(key_password.encode())
+                iv = os.urandom(16)
+                cipher = Cipher(algorithms.AES(aes_key), modes.CBC(iv))
+                encryptor = cipher.encryptor()
+                padding_len = 16 - (len(private_pem) % 16)
+                padded = private_pem + bytes([padding_len]) * padding_len
+                ciphertext = encryptor.update(padded) + encryptor.finalize()
+                encrypted_blob = base64.b64encode(salt + iv + ciphertext)
+
+                mongo_keys.insert_one({
+                    "user_id": owner_id,
+                    "encrypted_private_key": encrypted_blob,
+                    "created_at": datetime.utcnow()
+                })
+
+                private_key_obj = private_key
+            except Exception as e:
+                flash(f'Gagal membuat dan menyimpan keypair: {e}', 'danger')
+                cur.close(); conn.close()
+                return redirect(url_for('files_list'))
+            
+        try:
+            timestamp = int(time.time() * 1000)
+            signed_filename = f'signed_{f["filename"]}'
+            signed_path = os.path.join(SIGNED_FOLDER, signed_filename)
+
+            # --- CERT & PRIVATE KEY HARUS PEM, BUKAN DER ---
+            cert_pem = cert.public_bytes(serialization.Encoding.PEM)
+            key_pem = private_key_obj.private_bytes(
+                encoding=serialization.Encoding.PEM,
+                format=serialization.PrivateFormat.PKCS8,
+                encryption_algorithm=serialization.NoEncryption()
+            )
+
+            cert_path = "temp_cert.pem"
+            with open(cert_path, "wb") as f:
+                f.write(cert_pem)
+
+            # simpan private key PEM ke file sementara
+            key_path = "temp_key.pem"
+            with open(key_path, "wb") as f:
+                f.write(key_pem)
+
+            # Load PEM untuk pyhanko 0.26
+            signing_cert = load_cert_from_pemder(cert_path)
+            signing_key = load_private_key_from_pemder(key_path, passphrase=None)
+
+            # SimpleSigner tanpa cert_registry
+            signer = SimpleSigner(
+                signing_cert=signing_cert,
+                signing_key=signing_key,
+                cert_registry=None,
+            )
+
+            # Metadata tanda tangan
+            sig_meta = PdfSignatureMetadata(
+                field_name='Signature1',
+                reason='File signed by owner',
+                location='Organization',
+                name=username,
+            )
+
+            pdf_signer = PdfSigner(
+                signature_meta=sig_meta,
+                signer=signer
+            )
+
+            # Proses signing PDF
+            with open(original_path, "rb") as inf, open(signed_path, "wb") as outf:
+                writer = IncrementalPdfFileWriter(inf, strict=False)
+                writer.enforce_xref_streams = False
+                writer.allow_hybrid_xref = True
+                pdf_signer.sign_pdf(writer, output=outf)
+
+            flash(f'File berhasil ditandatangani: {signed_filename}', 'success')
+            try:
+                cur.execute("""
+                    UPDATE encrypted_files
+                    SET signed=1
+                    WHERE id=%s
+                """, (file_id,))
+                conn.commit()
+            except Exception as log_error:
+                flash(f'Tidak dapat memperbarui status tanda tangan di database: {log_error}', 'warning')
+                pass
+            cur.close(); conn.close()
+            return send_from_directory(SIGNED_FOLDER, signed_filename, as_attachment=True)
+
+        except Exception as e:
+            flash(f'Gagal menandatangani file: {e}', 'danger')
+            cur.close(); conn.close()
+            return redirect(url_for('files_list'))
+
+    return render_template('sign_file.html', file=f)
+
+@app.route('/cancel_verify/<int:file_id>', methods=['POST'])
+@login_required
+def cancel_verify_file(file_id):
+    """Batalkan verifikasi file oleh consultant"""
+    consultant_id = session['user_id']
+    conn = get_db()
+    cur = conn.cursor(dictionary=True)
+    
+    cur.execute("""
+        SELECT 
+            ef.verified,
+            u.username AS requester_name
+        FROM encrypted_files ef
+        JOIN access_requests ar ON ar.file_id = ef.id
+        JOIN users u ON ar.requester_id = u.id
+        WHERE ef.id = %s and ar.requester_id = %s AND ar.status = 'approved'
+    """, (file_id, consultant_id))
+
+    f = cur.fetchone()
+    is_verified = f['verified']
+    verified_by = f['requester_name']
+    cur.close()
+    conn.close()
+    
+    if not is_verified:
+        flash('File belum diverifikasi.', 'warning')
+    else:
+        try:
+            conn = get_db()
+            cur = conn.cursor()
+            cur.execute("""
+                UPDATE encrypted_files
+                SET verified=0, verified_by_id=NULL
+                WHERE id=%s
+            """, (file_id,))
+            conn.commit()
+            cur.close()
+            conn.close()
+            flash('Verifikasi file dibatalkan.', 'success')
+            is_verified = False
+        except Exception as e:
+            flash(f'Gagal membatalkan verifikasi file: {e}')
+
+    return redirect(url_for('my_access'))
 
 # -------------------------
 # Share file
@@ -1162,7 +1582,6 @@ def profile_image_preview():
     except Exception as e:
         flash(f"Tidak dapat menampilkan gambar profil: {e}")
         return redirect(url_for('profile'))
-
 
 if __name__ == '__main__':
     app.run(debug=True)
