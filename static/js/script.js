@@ -96,6 +96,58 @@ document.querySelectorAll(".btn-sign").forEach((btn) => {
   });
 });
 
+if (signForm) {
+  signForm.addEventListener("submit", async function (e) {
+    e.preventDefault();
+    const action = signForm.getAttribute("action") || window.location.href;
+    const formData = new FormData(signForm);
+    try {
+      const resp = await fetch(action, {
+        method: "POST",
+        body: formData,
+        credentials: "same-origin",
+        headers: { "X-Requested-With": "XMLHttpRequest" },
+      });
+      if (resp.ok) {
+        const data = await resp.json().catch(() => null);
+        if (data && data.success) {
+          const origName = signFilenameInput ? signFilenameInput.value : null;
+          if (signModal) signModal.hide();
+
+          try {
+            if (origName) {
+              document
+                .querySelectorAll(`.btn-sign[data-filename="${origName}"]`)
+                .forEach((b) => {
+                  const verifyUrl = data.verify_url || b.getAttribute("href");
+                  const detailsHtml = `<a class="btn btn-sm btn-outline-primary px-3 btn-details" href="${verifyUrl}" data-filename="${origName}" title="Signed file details"><span>Details</span></a>`;
+                  b.outerHTML = detailsHtml;
+                });
+            }
+          } catch (err) {
+            console.error("Could not update sign button to details", err);
+          }
+
+          if (data.download_url) {
+            const iframe = document.createElement("iframe");
+            iframe.style.display = "none";
+            iframe.src = data.download_url;
+            document.body.appendChild(iframe);
+            setTimeout(() => iframe.remove(), 5000);
+            return;
+          }
+
+          return;
+        }
+      }
+      signForm.submit();
+    } catch (err) {
+      console.error("Sign request failed:", err);
+      signForm.submit();
+    }
+  });
+}
+
 if (signModalEl) {
   signModalEl.addEventListener("hidden.bs.modal", function () {
     if (signForm) signForm.reset();

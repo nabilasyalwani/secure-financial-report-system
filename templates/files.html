@@ -324,7 +324,7 @@
               id="signPassword"
               class="form-control"
               name="key_password"
-              placeholder="Masukkan passphrase untuk key privat Anda"
+              placeholder="Masukkan password untuk key privat Anda"
               required
             />
             <div class="form-text">
@@ -381,14 +381,11 @@
           <strong>Intact:</strong> <span id="sigIntact">-</span>
         </div>
         <div class="mb-2">
-          <strong>Document MDP OK:</strong> <span id="sigDocMdp">-</span>
-        </div>
-        <div class="mb-2">
           <strong>Signer:</strong> <span id="sigBy">-</span>
         </div>
         <div class="mb-2">
-          <strong>Signer Cert:</strong>
-          <span id="sigCert">-</span>
+          <strong>Signer Method:</strong>
+          <span id="sigMethod">-</span>
         </div>
         <div class="mb-2">
           <strong>Timestamp Validity:</strong> <span id="sigTimestamp">-</span>
@@ -422,22 +419,20 @@
       if (!jsonEl) return;
       const data = JSON.parse(jsonEl.textContent || "{}");
       document.getElementById("sigFileName").textContent = data.filename || "-";
-      document.getElementById("sigIsValid").textContent = data.is_valid
+      document.getElementById("sigIsValid").textContent = data.sigIsValid
         ? "Valid"
         : "Invalid";
       document.getElementById("sigIntact").textContent = data.intact
         ? "Yes"
         : "No";
-      document.getElementById("sigDocMdp").textContent = data.docmdp_ok
+      document.getElementById("sigBy").textContent =
+        data.signer_name || data.sign_by || data.signer_username || "-";
+      document.getElementById("sigMethod").textContent = data.sigMethod || "-";
+      document.getElementById("sigTimestamp").textContent =
+        data.sigTimestamp || "-";
+      document.getElementById("sigMods").textContent = data.modified
         ? "Yes"
         : "No";
-      document.getElementById("sigBy").textContent =
-        data.signer_common_name || data.sign_by || data.signer_username || "-";
-      document.getElementById("sigCert").textContent = data.signer_cert || "-";
-      document.getElementById("sigTimestamp").textContent =
-        data.timestamp_validity || "-";
-      document.getElementById("sigMods").textContent =
-        data.modifications || "-";
       if (data.error) {
         const errEl = document.getElementById("sigError");
         errEl.style.display = "block";

@@ -1,22 +1,3 @@
-# from Crypto.PublicKey import RSA
-# from Crypto.Cipher import PKCS1_OAEP
-# import base64
-
-# def rsa_encrypt(public_key_path, raw_bytes):
-#     public_key = RSA.import_key(open(public_key_path, "rb").read())
-#     cipher = PKCS1_OAEP.new(public_key)
-#     encrypted = cipher.encrypt(raw_bytes)
-#     return base64.b64encode(encrypted).decode()
-
-
-# def rsa_decrypt(private_key_path, encrypted_data_b64):
-#     private_key = RSA.import_key(open(private_key_path, "rb").read())
-#     cipher = PKCS1_OAEP.new(private_key)
-
-#     encrypted_data = base64.b64decode(encrypted_data_b64)
-#     decrypted = cipher.decrypt(encrypted_data)
-#     return decrypted
-
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -123,7 +104,7 @@ def rsa_decrypt_with_private_key(user_id, password, encrypted_data_b64):
         )
     )
     
-    return decrypted
+    return decrypted, private_key
 
 
 # Legacy functions untuk backward compatibility
