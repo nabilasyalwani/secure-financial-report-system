@@ -627,6 +627,9 @@ def upload_report():
         data = report.read()
         report.seek(0)
 
+        with open(upload_path, 'wb') as uf:
+            uf.write(data)
+
         if ext_no_dot in ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'tiff']:
             file_type = 'image'
         elif ext_no_dot in ['xlsx', 'xls', 'csv']:
